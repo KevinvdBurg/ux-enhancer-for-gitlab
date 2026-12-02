@@ -59,9 +59,10 @@ const initWebNotifications = () => {
 
         chrome.storage.local.get(['customGitlabDomains', 'webNotificationTodos'])
             .then((items) => {
-                const gitlabInstances = items.customGitlabDomains.split(',')
+                const gitlabInstances = (items.customGitlabDomains || '').split(',')
                     .map((domain) => domain.trim()
-                        .replace(/\/$/, ''));
+                        .replace(/\/$/, ''))
+                    .filter(Boolean);
 
                 if (gitlabInstances.length && items.webNotificationTodos) {
                     fetchGitLabTodos(gitlabInstances);

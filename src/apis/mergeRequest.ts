@@ -185,6 +185,86 @@ export async function fetchMergeRequestApprovals(projectPath: string, iid: numbe
     }
 }
 
+export interface MergeCheck {
+    identifier: string;
+    status: 'SUCCESS' | 'FAILED' | 'CHECKING' | 'WARNING' | 'INACTIVE' | string;
+}
+
+/**
+ * The checks GitLab runs before it lets a merge request merge, the same ones its merge widget
+ * lists. A separate query from the approvals, so an older GitLab without them still answers those.
+ */
+export async function fetchMergeChecks(projectPath: string, iid: number, csrfToken: string): Promise<MergeCheck[]> {
+    try {
+        const response = await fetch('/api/graphql?is_custom=1', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': csrfToken,
+            },
+            body: JSON.stringify({
+                query: `query($fullPath: ID!, $iid: String!) {
+                    project(fullPath: $fullPath) {
+                        mergeRequest(iid: $iid) {
+                            mergeabilityChecks { identifier status }
+                        }
+                    }
+                }`,
+                variables: {
+                    fullPath: projectPath,
+                    iid: String(iid),
+                },
+            }),
+        });
+        const { data } = await response.json();
+
+        return data?.project?.mergeRequest?.mergeabilityChecks || [];
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * The failed merge checks of up to 100 merge requests in one project, in lower case like
+ * detailed_merge_status, by iid. Resolves to null when GitLab cannot answer it.
+ */
+export async function fetchFailedMergeChecksByIids(projectPath: string, iids: string[], csrfToken: string) {
+    try {
+        const response = await fetch('/api/graphql?is_custom=1', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': csrfToken,
+            },
+            body: JSON.stringify({
+                query: `query($fullPath: ID!, $iids: [String!]) {
+                    project(fullPath: $fullPath) {
+                        mergeRequests(iids: $iids, first: 100) {
+                            nodes { iid mergeabilityChecks { identifier status } }
+                        }
+                    }
+                }`,
+                variables: {
+                    fullPath: projectPath,
+                    iids,
+                },
+            }),
+        });
+        const { data } = await response.json();
+        const nodes: Array<{ iid: string, mergeabilityChecks: MergeCheck[] | null }> | undefined = data?.project?.mergeRequests?.nodes;
+        if (!nodes) {
+            return null;
+        }
+
+        return new Map(nodes.map(node => [
+            node.iid,
+            (node.mergeabilityChecks || []).filter(check => check.status === 'FAILED').map(check => check.identifier.toLowerCase()),
+        ]));
+    } catch {
+        return null;
+    }
+}
+
 export interface FailedJob {
     id: number;
     name: string;

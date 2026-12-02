@@ -36,7 +36,6 @@
     const { getSetting } = useExtensionStore();
     const isCompactEnabled = computed(() => !!getSetting(Preference.MR_COMPACT_SIDEBAR, true));
     const isReviewStatesEnabled = computed(() => !!getSetting(Preference.MR_REVIEWER_STATES, true));
-    const isSummaryEnabled = computed(() => !!getSetting(Preference.MR_SUMMARY_BAR, true));
     const isEmptyExpanded = ref(false);
 
     function hide(element: Element | null, isHidden: boolean) {
@@ -146,9 +145,6 @@
         showReviewStates(sidebar);
         groupEmptyBlocks(sidebar);
         hideKnownParticipants(sidebar);
-
-        // The summary bar shows how many approvals are needed
-        hide(sidebar.querySelector('.block.reviewer p.gl-text-sm'), isCompactEnabled.value && isSummaryEnabled.value);
     }
 
     const { run } = useWatchedElement('aside.right-sidebar', apply);
@@ -156,7 +152,6 @@
     watch([
         isCompactEnabled,
         isReviewStatesEnabled,
-        isSummaryEnabled,
     ], run);
 
     onBeforeUnmount(() => {

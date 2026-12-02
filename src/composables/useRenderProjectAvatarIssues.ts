@@ -128,7 +128,7 @@ export function useRenderProjectAvatarIssues() {
         }
 
         if (isInjectAvatarMergeRequestEnabled.value && (isMergeRequestPage.value && (isGroupPage.value || isProjectPage.value))) {
-            const targetElements = document.querySelectorAll(`.issuable-list .merge-request-title-text a[href*="${hrefFragment}"], .issuable-list .issue-title a[href*="${hrefFragment}"]`);
+            const targetElements = document.querySelectorAll(`.issuable-list a[data-testid="issuable-title-link"][href*="${hrefFragment}"], .issuable-list .issue-title a[href*="${hrefFragment}"]`);
 
             targetElements.forEach((targetElement) => {
                 const parentElement = targetElement?.closest('li') || null;

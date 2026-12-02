@@ -78,7 +78,7 @@
     const gitlabInstances: Ref<Array<string>> = ref([]);
     onMounted(() => {
         chrome.storage.local.get(['customGitlabDomains'], (result: any) => {
-            gitlabInstances.value = (result?.customGitlabDomains || []).split(',')
+            gitlabInstances.value = (result?.customGitlabDomains || '').split(',')
                 .map((instanceUrl) => instanceUrl.trim()
                     .replace(/\/$/, ''));
         });

@@ -10,7 +10,7 @@
                     :to="`#${teleportId}`"
                 >
                     <li
-                        v-if="myBadges.get(teleportId)"
+                        v-if="myBadges.get(teleportId) && !nativeThreadBadges.has(teleportId)"
                         :class="myBadges.get(teleportId)!.hasResponses ? 'badge-info' : 'badge-neutral'"
                         class="has-tooltip gl-display-none gl-sm-display-block md badge badge-pill gl-badge"
                         :style="{
@@ -29,7 +29,7 @@
                     </li>
 
                     <li
-                        v-if="unresolvedThreadsCount.get(teleportId) && !nativeThreadStatusIds.has(teleportId)"
+                        v-if="unresolvedThreadsCount.get(teleportId) && !nativeThreadBadges.has(teleportId)"
                         class="has-tooltip gl-display-none gl-sm-display-block gl-mr-3 md badge badge-pill gl-badge badge-warning"
                         :style="{
                             color: 'var(--gl-badge-warning-text-color-default) !important',
@@ -69,6 +69,7 @@
         type Ref,
         shallowRef,
         type ShallowRef,
+        watchEffect,
     } from 'vue';
     import { fetchUnresolvedThreadCounts } from '../apis/mergeRequest';
     import { useFetchPaging } from '../composables/useFetchPaging';
@@ -146,6 +147,7 @@
             unresolved: 0,
             mine: 0,
             mineWithResponses: 0,
+            awaitingMe: 0,
         };
 
         items.forEach((discussion) => {
@@ -156,15 +158,20 @@
 
             counts.unresolved++;
 
+            const notes = (discussion?.notes || []).filter(note => !note.system);
+            const lastNote = notes[notes.length - 1] || null;
+            const isAnsweredByOthers = !!lastNote && lastNote.author.id !== gitlabUserId;
+            if (isAnsweredByOthers) {
+                counts.awaitingMe++;
+            }
+
             if (firstNote?.author?.id !== gitlabUserId) {
                 return;
             }
 
             counts.mine++;
 
-            const notes = (discussion?.notes || []).filter(note => !note.system);
-            const lastNote = notes[notes.length - 1] || null;
-            if (lastNote && lastNote.author.id !== gitlabUserId) {
+            if (isAnsweredByOthers) {
                 counts.mineWithResponses++;
             }
         });
@@ -211,8 +218,32 @@
         return badges;
     });
 
-    // Rows where GitLab shows thread status itself, as "Resolved" or "1 of 3"
-    const nativeThreadStatusIds: Ref<Set<string>> = shallowRef(new Set());
+    // GitLab's own thread status badge per row, as "Resolved" or "1 of 3". Where a row has one, your
+    // threads mark that badge instead of adding a badge of their own.
+    const nativeThreadBadges: Ref<Map<string, HTMLElement>> = shallowRef(new Map());
+    const NATIVE_MINE_CLASS = 'glab-enhancer-thread-mine';
+    const NATIVE_REPLY_CLASS = 'glab-enhancer-thread-reply';
+    const NATIVE_TITLE = 'data-glab-original-title';
+
+    function markNativeBadge(badge: HTMLElement, mine: { count: number, hasResponses: boolean, title: string } | undefined) {
+        badge.classList.toggle(NATIVE_MINE_CLASS, !!mine && !mine.hasResponses);
+        badge.classList.toggle(NATIVE_REPLY_CLASS, !!mine?.hasResponses);
+
+        if (mine) {
+            if (!badge.hasAttribute(NATIVE_TITLE)) {
+                badge.setAttribute(NATIVE_TITLE, badge.getAttribute('title') || '');
+            }
+            badge.setAttribute('title', mine.title);
+        } else if (badge.hasAttribute(NATIVE_TITLE)) {
+            badge.setAttribute('title', badge.getAttribute(NATIVE_TITLE) || '');
+            badge.removeAttribute(NATIVE_TITLE);
+        }
+    }
+
+    watchEffect(() => {
+        const badges = isShowMyUnresolvedEnabled.value ? myBadges.value : new Map();
+        nativeThreadBadges.value.forEach((badge, id) => markNativeBadge(badge, badges.get(id)));
+    });
 
     function rememberCounts(iid: IID, counts: ThreadCounts) {
         const key = cacheKey(iid);
@@ -280,7 +311,7 @@
 
     function extractIssuableIids() {
         const values: Array<string | Array<string>> = [];
-        const nativeIds = new Set<string>();
+        const nativeBadges = new Map<string, HTMLElement>();
         document.querySelectorAll('.issuable-list > li .issuable-reference, div[data-testid="merge-request-dashboard-tab"] div[data-testid="merge-request"] > div[role="cell"]:nth-child(2) > div:not([data-testid="labels-container"])')
             .forEach((el) => {
                 const text = el.textContent || '';
@@ -308,10 +339,10 @@
                 const metaElement = containerElement?.querySelector('li[data-testid="issuable-comments"], li:has(svg[data-testid="comments-icon"]), div[role="cell"] > div:has(svg[data-testid="comments-icon"])');
 
                 const teleportId = getTeleportId(resolvedId);
-                const hasNativeThreadStatus = [...containerElement?.querySelectorAll('.gl-badge, .badge') || []]
-                    .some(badge => /^(Resolved|\d+ of \d+)$/.test(badge.textContent?.trim() || ''));
-                if (hasNativeThreadStatus) {
-                    nativeIds.add(teleportId);
+                const nativeBadge = [...containerElement?.querySelectorAll('.gl-badge, .badge') || []]
+                    .find(badge => /^(Resolved|\d+ of \d+)$/.test(badge.textContent?.trim() || '')) as HTMLElement | undefined;
+                if (nativeBadge) {
+                    nativeBadges.set(teleportId, nativeBadge);
                 }
 
                 if (!document.getElementById(teleportId) && metaElement?.parentElement) {
@@ -325,8 +356,9 @@
             });
 
         extractIssuableIds.value = values;
-        if ([...nativeIds].join() !== [...nativeThreadStatusIds.value].join()) {
-            nativeThreadStatusIds.value = nativeIds;
+        const known = nativeThreadBadges.value;
+        if (nativeBadges.size !== known.size || [...nativeBadges].some(([id, badge]) => known.get(id) !== badge)) {
+            nativeThreadBadges.value = nativeBadges;
         }
 
         fetchDiscussions();
@@ -373,5 +405,6 @@
         off(MittEventKey.BROWSER_REQUEST_COMPLETED, onBrowserRequestCompleted);
         off(MittEventKey.PAGE_CONTENT_CHANGED, onPageContentChanged);
         document.removeEventListener('click', onClickHandler);
+        nativeThreadBadges.value.forEach(badge => markNativeBadge(badge, undefined));
     });
 </script>

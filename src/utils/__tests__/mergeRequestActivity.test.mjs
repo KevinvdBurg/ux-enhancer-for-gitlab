@@ -2,82 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     approvalSummary,
-    authorsLabel,
-    classifySystemNote,
-    dayLabel,
-    describeFold,
-    foldRuns,
+    isBotUsername,
+    staleBotEntries,
 } from '../mergeRequestActivity.js';
-
-test('classifies history entries by their message', () => {
-    assert.equal(classifySystemNote('added 8 commits'), 'push');
-    assert.equal(classifySystemNote('added 1 commit'), 'push');
-    assert.equal(classifySystemNote('marked the checklist item Unit tests as completed'), 'checklist');
-    assert.equal(classifySystemNote('changed the description'), 'description');
-    assert.equal(classifySystemNote('left review comments'), 'review');
-    assert.equal(classifySystemNote('assigned to @K40530'), 'other');
-});
-
-test('describes a fold in a few words', () => {
-    const kinds = [
-        ...Array(24).fill('push'),
-        ...Array(9).fill('checklist'),
-        'description',
-        'review',
-        'review',
-        'resolved',
-        'resolved',
-        'other',
-    ];
-
-    assert.equal(describeFold(kinds), 'pushed 24 times · ticked 9 checklist items · 2 resolved threads · submitted 2 reviews · edited the description · 1 other update');
-    assert.equal(describeFold(['push', 'resolved']), 'pushed once · 1 resolved thread');
-});
-
-test('names up to two authors', () => {
-    assert.equal(authorsLabel(['Kevin']), 'Kevin');
-    assert.equal(authorsLabel(['Kevin', 'Joren', 'Kevin']), 'Kevin and Joren');
-    assert.equal(authorsLabel(['Kevin', 'Joren', 'Andre']), 'Kevin and 2 others');
-});
-
-test('folds runs of history and resolved threads, keeping the rest visible', () => {
-    const entries = ['push', 'push', 'open', 'push', 'resolved', 'resolved', 'comment', 'push', 'new', 'resolved'];
-
-    assert.deepEqual(foldRuns(entries.map(kind => ({ kind, isFoldable: !['open', 'comment', 'new'].includes(kind) }))), [
-        [0, 1],
-        [3, 4, 5],
-        [9],
-    ]);
-});
-
-test('leaves a single history entry unfolded', () => {
-    assert.deepEqual(foldRuns([{ kind: 'push', isFoldable: true }, { kind: 'open', isFoldable: false }]), []);
-});
-
-test('folds per day and looks past skipped entries', () => {
-    const entries = [
-        { kind: 'push', isFoldable: true, day: 'mon' },
-        { kind: 'open', isFoldable: false, isSkipped: true, day: 'mon' },
-        { kind: 'push', isFoldable: true, day: 'mon' },
-        { kind: 'push', isFoldable: true, day: 'tue' },
-        { kind: 'checklist', isFoldable: true, day: 'tue' },
-    ];
-
-    assert.deepEqual(foldRuns(entries), [
-        [0, 2],
-        [3, 4],
-    ]);
-});
-
-test('names days relative to today', () => {
-    const now = new Date(2026, 9, 27, 15);
-
-    assert.equal(dayLabel(new Date(2026, 9, 27, 9), now), 'Today');
-    assert.equal(dayLabel(new Date(2026, 9, 26, 23), now), 'Yesterday');
-    assert.equal(dayLabel(new Date(2026, 9, 23, 9), now), 'Friday');
-    assert.equal(dayLabel(new Date(2026, 9, 20, 9), now), '20 Oct');
-    assert.equal(dayLabel(new Date(2025, 9, 20, 9), now), '20 Oct 2025');
-});
 
 test('sums up approvals from the approval rules', () => {
     const rules = [
@@ -94,4 +21,54 @@ test('sums up approvals from the approval rules', () => {
         missingRules: ['Platform'],
     });
     assert.equal(approvalSummary({ approved: true, approvedBy: { nodes: [{ username: 'a' }, { username: 'b' }] }, approvalState: { rules: [] } }).given, 2);
+});
+
+test('recognises bots by name when GitLab does not mark them', () => {
+    const reviewerBots = new Set(['review-bot']);
+
+    assert.equal(isBotUsername('GitLabDuo', reviewerBots), true);
+    assert.equal(isBotUsername('project_123_bot_4f2a', reviewerBots), true);
+    assert.equal(isBotUsername('group_9_bot', reviewerBots), true);
+    assert.equal(isBotUsername('review-bot', reviewerBots), true);
+    assert.equal(isBotUsername('robot', reviewerBots), false);
+    assert.equal(isBotUsername('K40530', reviewerBots), false);
+    assert.equal(isBotUsername('', reviewerBots), false);
+});
+
+test('folds all but the newest bot summary, and resolved bot threads', () => {
+    const entries = [
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-13T13:27:00Z' },
+        { bot: '', kind: 'other', time: '2026-11-13T13:00:00Z' },
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-13T12:29:00Z' },
+        { bot: 'GitLabDuo', kind: 'resolved', time: '2026-11-13T12:29:00Z' },
+        { bot: 'GitLabDuo', kind: 'open', time: '2026-11-13T11:10:00Z' },
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-13T11:05:00Z' },
+    ];
+
+    assert.deepEqual(staleBotEntries(entries), [{
+        bot: 'GitLabDuo',
+        latest: 0,
+        summaries: [2, 5],
+        resolved: [3],
+    }]);
+});
+
+test('finds the newest summary by time, whatever the sort order', () => {
+    const entries = [
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-05T08:59:00Z' },
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-13T13:27:00Z' },
+    ];
+
+    assert.deepEqual(staleBotEntries(entries)[0], { bot: 'GitLabDuo', latest: 1, summaries: [0], resolved: [] });
+});
+
+test('keeps entries that must stay visible, and skips bots with nothing to fold', () => {
+    const entries = [
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-13T13:27:00Z' },
+        { bot: 'GitLabDuo', kind: 'summary', time: '2026-11-13T12:29:00Z', keep: true },
+        { bot: 'GitLabDuo', kind: 'resolved', time: '2026-11-13T12:00:00Z', keep: true },
+        { bot: 'danger-bot', kind: 'summary', time: '2026-11-13T12:00:00Z' },
+    ];
+
+    assert.deepEqual(staleBotEntries(entries), []);
 });

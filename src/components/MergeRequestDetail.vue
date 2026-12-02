@@ -47,7 +47,7 @@
             </div>
 
             <div
-                v-if="myUnresolvedDomIds.length"
+                v-if="myUnresolvedDomIds.length && myUnresolvedThreads.length < openThreadCount"
                 class="gl-pl-4 gl-rounded-base gl-min-h-7 gl-bg-red-100 gl-mr-3 has-tooltip"
                 style="display: flex; align-items: center;"
                 title="Unresolved threads created by me"
@@ -444,6 +444,13 @@
             return !!thread?.resolvable && !thread?.resolved && thread?.author?.id === gitlabUserId;
         });
     });
+
+    // GitLab's own navigator steps through every open thread, so ours only helps when others have some too
+    const openThreadCount = computed(() => discussions.value.filter((discussion) => {
+        const thread = discussion?.notes?.[0] || null;
+
+        return !!thread?.resolvable && !thread?.resolved;
+    }).length);
 
     const selectedUnresolvedIndex = ref(-1);
     const myUnresolvedDomIds = computed(() => {

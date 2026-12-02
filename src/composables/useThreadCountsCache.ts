@@ -12,6 +12,8 @@ export interface ThreadCounts {
     unresolved: number;
     mine: number;
     mineWithResponses: number;
+    // Open threads where someone else answered last, so they wait on you. Missing in older entries.
+    awaitingMe?: number;
 }
 
 /**

@@ -2,10 +2,6 @@
     <section
         class="glab-enhancer-ready"
         :class="`glab-enhancer-ready--${tone}`"
-        :data-pipeline="pipeline ? true : undefined"
-        :data-approvals="approvals ? true : undefined"
-        :data-draft="mergeRequest.draft ? true : undefined"
-        :data-reports="reports.map(report => report.name).join('|')"
     >
         <header class="glab-enhancer-ready__header">
             <SvgIcon
@@ -54,7 +50,7 @@
         </p>
 
         <ul
-            v-if="checks.length || passing.length"
+            v-if="checks.length"
             class="glab-enhancer-ready__checks"
         >
             <li
@@ -87,15 +83,6 @@
                     {{ check.action }}
                 </button>
             </li>
-
-            <li
-                v-if="passing.length"
-                class="glab-enhancer-ready__check glab-enhancer-ready__check--success"
-            >
-                <SvgIcon :path="TONE_ICONS.success" />
-
-                <span class="glab-enhancer-ready__check-text">{{ passing.join(' · ') }}</span>
-            </li>
         </ul>
 
     </section>
@@ -118,13 +105,15 @@
     import type {
         FailedJob,
         IMergeRequestListItem,
+        MergeCheck,
         MergeRequestApprovals,
     } from '../apis/mergeRequest';
     import { approvalSummary } from '../utils/mergeRequestActivity';
     import {
+        failedMergeChecks,
+        mergeCheckLabel,
         peopleLabel,
         shortName,
-        taskSummary,
         waitingOn,
     } from '../utils/mergeRequestPage';
     import SvgIcon from './SvgIcon.vue';
@@ -159,6 +148,7 @@
     interface Props {
         me: string,
         mergeRequest: MergeRequest,
+        mergeChecks: MergeCheck[],
         reviewState: MergeRequestApprovals | null,
         openThreads: OpenThread[],
         failedJobs: FailedJob[],
@@ -171,6 +161,7 @@
     const {
         me,
         mergeRequest,
+        mergeChecks,
         reviewState,
         openThreads,
         failedJobs,
@@ -201,6 +192,10 @@
         merged: mdiSourceMerge,
     };
 
+    // Checks GitLab blocks the merge on that the panel already shows as its own rows, or in its title
+    const COVERED_CHECKS = ['CI_MUST_PASS', 'CONFLICT', 'DISCUSSIONS_NOT_RESOLVED', 'DRAFT_STATUS', 'NEED_REBASE', 'NOT_APPROVED', 'NOT_OPEN'];
+
+    const failedChecks = computed(() => new Set(failedMergeChecks(mergeChecks)));
     const approvals = computed(() => (reviewState ? approvalSummary(reviewState) : null));
     const pipeline = computed(() => mergeRequest.head_pipeline || null);
     const reviewers = computed(() => reviewState?.reviewers.nodes || []);
@@ -228,7 +223,7 @@
             openThreads,
             isDraft: mergeRequest.draft,
             isApproved: approvals.value?.approved,
-            isPipelineFailed: pipeline.value?.status === 'failed',
+            isPipelineFailed: pipeline.value?.status === 'failed' || failedChecks.value.has('CI_MUST_PASS'),
             hasConflicts: mergeRequest.has_conflicts,
         }).map(item => ({
             ...item,
@@ -268,9 +263,18 @@
                 action: openThreads.length === 1 ? 'Go to thread' : 'Next thread',
                 onAction: () => scrollToNext(openThreads.map(thread => thread.element), 'thread'),
             });
+        } else if (failedChecks.value.has('DISCUSSIONS_NOT_RESOLVED')) {
+            // GitLab knows before its notes load, or while the activity filter hides the comments
+            items.push({
+                key: 'threads',
+                tone: 'danger',
+                text: mergeCheckLabel('DISCUSSIONS_NOT_RESOLVED'),
+                action: 'Go to activity',
+                onAction: () => scrollTo(document.querySelector('#notes-list')),
+            });
         }
 
-        if (mergeRequest.has_conflicts) {
+        if (mergeRequest.has_conflicts || failedChecks.value.has('CONFLICT')) {
             items.push({
                 key: 'conflicts',
                 tone: 'danger',
@@ -304,6 +308,23 @@
             });
         }
 
+        if (failedChecks.value.has('CI_MUST_PASS')) {
+            const row = items.find(item => item.key === 'pipeline');
+            if (row) {
+                // A skipped or canceled pipeline blocks the merge as much as a failed one
+                row.tone = 'danger';
+            } else {
+                items.push({
+                    key: 'pipeline',
+                    tone: 'danger',
+                    text: mergeCheckLabel('CI_MUST_PASS'),
+                    detail: 'No pipeline ran on the latest changes',
+                    action: 'Show pipeline',
+                    onAction: () => scrollTo(document.querySelector('.mr-state-widget [data-testid="pipeline-container"]') || document.querySelector('.mr-state-widget')),
+                });
+            }
+        }
+
         reports.filter(report => !report.isPassing).forEach((report) => {
             items.push({
                 key: `report-${report.name}`,
@@ -311,10 +332,7 @@
                 text: report.name,
                 detail: report.detail,
                 action: 'Show report',
-                onAction: () => {
-                    report.element.classList.add('glab-enhancer-report-expanded');
-                    scrollTo(report.element);
-                },
+                onAction: () => scrollTo(report.element),
             });
         });
 
@@ -342,30 +360,30 @@
             });
         }
 
-        if (mergeRequest.diverged_commits_count) {
+        if (mergeRequest.diverged_commits_count || failedChecks.value.has('NEED_REBASE')) {
             items.push({
                 key: 'behind',
-                tone: 'warning',
-                text: `${mergeRequest.diverged_commits_count} ${mergeRequest.diverged_commits_count === 1 ? 'commit' : 'commits'} behind ${mergeRequest.target_branch || ''}`.trim(),
+                // Behind is fine, unless the project only merges fast-forward
+                tone: failedChecks.value.has('NEED_REBASE') ? 'danger' : 'warning',
+                text: mergeRequest.diverged_commits_count
+                    ? `${mergeRequest.diverged_commits_count} ${mergeRequest.diverged_commits_count === 1 ? 'commit' : 'commits'} behind ${mergeRequest.target_branch || ''}`.trim()
+                    : mergeCheckLabel('NEED_REBASE'),
                 action: 'Rebase options',
                 onAction: scrollToMergeOptions,
             });
         }
 
+        [...failedChecks.value].filter(identifier => !COVERED_CHECKS.includes(identifier)).forEach((identifier) => {
+            items.push({
+                key: `check-${identifier}`,
+                tone: 'danger',
+                text: mergeCheckLabel(identifier),
+                action: 'Merge options',
+                onAction: scrollToMergeOptions,
+            });
+        });
+
         return items;
-    });
-
-    const passing = computed(() => {
-        if (mergeRequest.state !== 'opened') {
-            return [];
-        }
-
-        return [
-            pipeline.value?.status === 'success' && 'Pipeline',
-            approvals.value?.approved && 'Approved',
-            ...reports.filter(report => report.isPassing).map(report => report.name),
-            checklist.total && checklist.done === checklist.total && `Checklist ${taskSummary(checklist.done, checklist.total).toLowerCase()}`,
-        ].filter(Boolean) as string[];
     });
 
     const tone = computed((): Tone => {

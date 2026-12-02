@@ -5,6 +5,7 @@ import {
     ref,
 } from 'vue';
 import {
+    fetchFailedMergeChecksByIids,
     fetchMergeRequestsByIids,
     type IMergeRequestListItem,
 } from '../apis/mergeRequest';
@@ -20,6 +21,7 @@ export interface MergeRequestRow {
     mergeRequest: Pick<IMergeRequestListItem, 'state' | 'draft' | 'detailed_merge_status' | 'has_conflicts' | 'blocking_discussions_resolved'> & {
         author: { username: string } | null;
         reviewers: Array<{ username: string }>;
+        failed_checks?: string[];
     };
     approvedByMe: boolean;
 }
@@ -59,11 +61,13 @@ export const useMergeRequestRowsStore = defineStore(`${APP_NAMESPACE}/mergeReque
         const { gitlabUserId } = useExtensionStore();
 
         try {
-            const [mergeRequests, approved] = await Promise.all([
+            const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement | null)?.content || '';
+            const [mergeRequests, approved, failedChecks] = await Promise.all([
                 fetchMergeRequestsByIids(projectPath, iids),
                 fetchMergeRequestsByIids(projectPath, iids, {
                     'approved_by_ids[]': String(gitlabUserId),
                 }),
+                fetchFailedMergeChecksByIids(projectPath, iids, csrfToken),
             ]);
             const approvedIids = new Set(approved.map(mergeRequest => String(mergeRequest.iid)));
 
@@ -80,6 +84,8 @@ export const useMergeRequestRowsStore = defineStore(`${APP_NAMESPACE}/mergeReque
                         blocking_discussions_resolved: mergeRequest.blocking_discussions_resolved,
                         author: mergeRequest.author ? { username: mergeRequest.author.username } : null,
                         reviewers: (mergeRequest.reviewers || []).map(reviewer => ({ username: reviewer.username })),
+                        // Every check that blocks the merge, where the status names only one
+                        failed_checks: failedChecks?.get(String(mergeRequest.iid)),
                     },
                     approvedByMe: approvedIids.has(String(mergeRequest.iid)),
                 });

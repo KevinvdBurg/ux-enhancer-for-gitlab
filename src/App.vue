@@ -34,8 +34,6 @@
                 :iid="iid"
             />
 
-            <MergeRequestWidgets />
-
             <MergeRequestSidebar />
         </template>
 
@@ -92,7 +90,6 @@
     import MergeRequestOverview from './components/MergeRequestOverview.vue';
     import MergeRequestRows from './components/MergeRequestRows.vue';
     import MergeRequestSidebar from './components/MergeRequestSidebar.vue';
-    import MergeRequestWidgets from './components/MergeRequestWidgets.vue';
     import MyUnresolvedThreads from './components/MyUnresolvedThreads.vue';
     import Preferences from './components/Preferences.vue';
     import QuickReactions from './components/QuickReactions.vue';
@@ -100,6 +97,7 @@
     import StarIssueBoards from './components/StarIssueBoards.vue';
     import TodoList from './components/TodoList.vue';
     import { useDimDraftMrs } from './composables/useDimDraftMrs';
+    import { useFixedLayoutWidth } from './composables/useFixedLayoutWidth';
     import { useHighlightMyIssuesMrs } from './composables/useHighlightMyIssuesMrs';
     import { useMitt } from './composables/useMitt';
     import { usePersistentFilters } from './composables/usePersistentFilters';
@@ -143,6 +141,7 @@
     const effectiveProjectPath = computed(() => panelContext.value?.projectPath ?? (!isGroupPage.value ? projectPath.value : ''));
 
     usePersistentFilters();
+    useFixedLayoutWidth(pageType);
     const {
         render: renderProjectAvatars,
         renderNow: renderProjectAvatarsNow,

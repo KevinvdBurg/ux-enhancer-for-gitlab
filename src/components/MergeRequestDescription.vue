@@ -22,6 +22,8 @@
     import { useExtensionStore } from '../store';
     import {
         descriptionSections,
+        isInapplicableTask,
+        taskCheckbox,
         taskSummary,
     } from '../utils/mergeRequestPage';
 
@@ -93,8 +95,8 @@
     function shrinkTaskList(list: HTMLElement, index: number) {
         // Items marked as not applicable count as neither done nor open, and fold with the done ones
         const all = [...list.querySelectorAll(':scope > li.task-list-item')];
-        const items = all.filter(item => !item.classList.contains('inapplicable'));
-        const done = items.filter(item => (item.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]') as HTMLInputElement | null)?.checked);
+        const items = all.filter(item => !isInapplicableTask(item));
+        const done = items.filter(item => taskCheckbox(item)?.checked);
         const isShrunk = done.length >= MIN_DONE_TO_SHRINK && !expandedTaskLists.value.has(index);
 
         all.forEach(item => item.classList.toggle(DONE_CLASS, isShrunk && (!items.includes(item) || done.includes(item))));
@@ -121,18 +123,23 @@
         }
     }
 
-    function clean(root: ParentNode) {
-        root.querySelectorAll(`.${TASKS_TOGGLE_CLASS}`).forEach(toggle => toggle.remove());
-        root.querySelectorAll(`.${HEADING_CLASS}`).forEach((heading) => {
+    function plainHeading(heading: Element) {
+        if (heading.classList.contains(HEADING_CLASS)) {
             heading.classList.remove(HEADING_CLASS, COLLAPSED_CLASS);
             ['role', 'tabindex', 'aria-expanded', 'data-glab-summary'].forEach(name => heading.removeAttribute(name));
-        });
+        }
+    }
+
+    function clean(root: ParentNode) {
+        root.querySelectorAll(`.${TASKS_TOGGLE_CLASS}`).forEach(toggle => toggle.remove());
+        root.querySelectorAll(`.${HEADING_CLASS}`).forEach(plainHeading);
         root.querySelectorAll(`.${HIDDEN_CLASS}, .${DONE_CLASS}`).forEach(element => element.classList.remove(HIDDEN_CLASS, DONE_CLASS));
     }
 
     /**
      * Makes each section of the description collapsible, and shrinks checklists to what is left.
-     * On your first visit everything is open; afterwards only the first section, unless you chose.
+     * On your first visit everything is open; afterwards only the first section with content, unless
+     * you chose. A section with nothing in it, like an unused template heading, stays a plain heading.
      */
     function apply(description: HTMLElement) {
         const markdown = description.querySelector('.md');
@@ -144,15 +151,32 @@
         const children = [...markdown.children].filter(child => !child.classList.contains(TASKS_TOGGLE_CLASS)) as HTMLElement[];
         const sections = descriptionSections(children.map(child => child.tagName));
         titles = sections.map(section => titleOf(children[section.heading]));
+        const filled = titles.filter((_, index) => sections[index].members.length);
 
-        if (!stored && sections.length && !openByMergeRequest.value.has(storageKey)) {
-            remember(titles.slice(0, 1));
+        if (!stored && filled.length && !openByMergeRequest.value.has(storageKey)) {
+            remember(filled.slice(0, 1));
+        }
+
+        // Earlier versions could remember only an empty first section, which left nothing to read
+        const open = openSections.value;
+        if (open?.size && filled.length && ![...open].some(title => filled.includes(title))) {
+            openSections.value = new Set(filled.slice(0, 1));
+            remember(filled.slice(0, 1));
         }
 
         sections.forEach((section, index) => {
             const heading = children[section.heading];
+            if (!section.members.length) {
+                plainHeading(heading);
+                return;
+            }
+
             const isOpen = openSections.value === null || openSections.value.has(titles[index]);
-            const tasks = section.members.flatMap(member => [...children[member].querySelectorAll('input.task-list-item-checkbox:not([data-inapplicable])')]) as HTMLInputElement[];
+            const tasks = section.members
+                .flatMap(member => [...children[member].querySelectorAll('li.task-list-item')])
+                .filter(item => !isInapplicableTask(item))
+                .map(taskCheckbox)
+                .filter(Boolean) as HTMLInputElement[];
 
             heading.classList.add(HEADING_CLASS);
             heading.classList.toggle(COLLAPSED_CLASS, !isOpen);

@@ -20,7 +20,7 @@
                             style="fill: currentColor;"
                         />
 
-                        <span class="gl-badge-content">{{ CATEGORY_META[statuses.get(row.key)!.category!].chip }}</span>
+                        <span class="gl-badge-content">{{ chipText(statuses.get(row.key)!) }}</span>
                     </span>
 
                     <span
@@ -98,6 +98,7 @@
     } from '../stores';
     import { CATEGORY_META } from '../utils/mergeRequestCategories';
     import {
+        blockedChip,
         parseReference,
         rowStatus,
         shortTaskStatus,
@@ -165,6 +166,7 @@
             items.set(row.key, rowStatus(data.mergeRequest, gitlabUsername.value, {
                 approvedByMe: data.approvedByMe,
                 threadsWithReplies: threadCounts.value.get(row.key)?.mineWithResponses || 0,
+                threadsAwaitingMe: threadCounts.value.get(row.key)?.awaitingMe,
             }));
         });
 
@@ -177,6 +179,10 @@
         const meta = CATEGORY_META[status.category!];
 
         return status.reasons.length ? `${meta.label}: ${status.reasons.join(', ')}` : meta.label;
+    }
+
+    function chipText(status: RowStatus) {
+        return status.category === 'blocked' ? blockedChip(status.reasons) : CATEGORY_META[status.category!].chip;
     }
 
     function matchesHover(key: string) {

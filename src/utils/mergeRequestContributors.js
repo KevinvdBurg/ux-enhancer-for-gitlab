@@ -178,7 +178,13 @@ export function reviewedByMeUrl(href, username, filter) {
 }
 
 /**
- * @param {{ state?: string, draft?: boolean, detailed_merge_status?: string, has_conflicts?: boolean, blocking_discussions_resolved?: boolean }} mergeRequest
+ * @typedef {{ state?: string, draft?: boolean, detailed_merge_status?: string, has_conflicts?: boolean, blocking_discussions_resolved?: boolean, failed_checks?: string[] }} MergeStatusFields
+ * `failed_checks` are GitLab's failed merge checks in lower case, when they were fetched. Unlike
+ * detailed_merge_status, which names one check, they list every check that blocks the merge.
+ */
+
+/**
+ * @param {MergeStatusFields} mergeRequest
  * @returns {ContributorCategory}
  */
 export function contributorCategory(mergeRequest) {
@@ -196,6 +202,15 @@ export function contributorCategory(mergeRequest) {
         return 'draft';
     }
 
+    const failed = mergeRequest.failed_checks;
+    if (failed) {
+        if (failed.some(check => BLOCKED_STATUSES.includes(check))) {
+            return 'blocked';
+        }
+    } else if (BLOCKED_STATUSES.includes(status) || (UNCHECKED_STATUSES.includes(status) && (mergeRequest.has_conflicts || mergeRequest.blocking_discussions_resolved === false))) {
+        return 'blocked';
+    }
+
     if (status === 'mergeable') {
         return 'ready';
     }
@@ -204,25 +219,21 @@ export function contributorCategory(mergeRequest) {
         return 'running';
     }
 
-    if (BLOCKED_STATUSES.includes(status)) {
-        return 'blocked';
-    }
-
-    if (UNCHECKED_STATUSES.includes(status) && (mergeRequest.has_conflicts || mergeRequest.blocking_discussions_resolved === false)) {
-        return 'blocked';
-    }
-
     return 'review';
 }
 
 /**
- * Why a merge request cannot merge. detailed_merge_status names only the first failing check,
- * so conflicts and unresolved threads are added from their own fields.
+ * Why a merge request cannot merge. Without the failed checks, detailed_merge_status names only
+ * the first failing check, so conflicts and unresolved threads are added from their own fields.
  *
- * @param {{ detailed_merge_status?: string, has_conflicts?: boolean, blocking_discussions_resolved?: boolean }} mergeRequest
+ * @param {MergeStatusFields} mergeRequest
  * @returns {string[]}
  */
 export function blockedReasons(mergeRequest) {
+    if (mergeRequest.failed_checks) {
+        return [...new Set(mergeRequest.failed_checks.map(check => BLOCKED_REASONS[/** @type {keyof typeof BLOCKED_REASONS} */ (check)]).filter(Boolean))];
+    }
+
     const reasons = [BLOCKED_REASONS[/** @type {keyof typeof BLOCKED_REASONS} */ (mergeRequest.detailed_merge_status)]];
 
     if (mergeRequest.has_conflicts) {

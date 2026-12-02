@@ -4,7 +4,9 @@ import {
     changesSinceReview,
     descriptionSections,
     emptyBlocksLabel,
-    hasActiveSession,
+    failedMergeChecks,
+    isInapplicableTask,
+    mergeCheckLabel,
     peopleLabel,
     reportName,
     reviewStateLabel,
@@ -66,11 +68,6 @@ test('names report widgets by their status icon', () => {
     assert.equal(reportName('Success WidgetTestSummary'), 'Test summary');
     assert.equal(reportName('Success WidgetSecurityReports'), 'Security reports');
     assert.equal(reportName('Success'), '');
-});
-
-test('tells running sessions from finished ones', () => {
-    assert.equal(hasActiveSession('Sessions 2 2 sessions completed #18490 Review giveaway entry hook fix'), false);
-    assert.equal(hasActiveSession('Sessions 1 1 session running'), true);
 });
 
 test('picks first names', () => {
@@ -143,4 +140,43 @@ test('counts the pushes since your last review', () => {
     assert.equal(changesSinceReview(versions, '2026-10-27T18:00:00Z'), null);
     assert.equal(changesSinceReview(versions, '2026-10-24T18:00:00Z'), null);
     assert.equal(changesSinceReview(versions, null), null);
+});
+
+/** A checklist item as GitLab renders it: a checkbox, then the item's text nodes and elements. */
+function fakeTask({ checked = false, classes = [], content = [] }) {
+    const box = { checked, hasAttribute: () => false, nextSibling: null };
+    const nodes = content.map(part => (typeof part === 'string'
+        ? { nodeType: 3, textContent: part, nextSibling: null }
+        : { nodeType: 1, tagName: part.tag, textContent: part.text, nextSibling: null }));
+    [box, ...nodes].forEach((node, index, all) => {
+        node.nextSibling = all[index + 1] || null;
+    });
+
+    return {
+        classList: { contains: name => classes.includes(name) },
+        querySelector: () => box,
+    };
+}
+
+test('treats struck through and marked items as not applicable', () => {
+    assert.equal(isInapplicableTask(fakeTask({ content: [' ', { tag: 'DEL', text: 'Uses camelCase' }, ' (we use kebab-case)'] })), true);
+    assert.equal(isInapplicableTask(fakeTask({ classes: ['inapplicable'], content: [' Not needed'] })), true);
+    assert.equal(isInapplicableTask(fakeTask({ content: [' Uses ', { tag: 'DEL', text: 'camelCase' }] })), false);
+    assert.equal(isInapplicableTask(fakeTask({ content: [' ', { tag: 'CODE', text: 'docs' }, ' folder'] })), false);
+    assert.equal(isInapplicableTask(fakeTask({ checked: true, content: [' ', { tag: 'DEL', text: 'Done anyway' }] })), false);
+});
+
+test('lists the merge checks that fail', () => {
+    assert.deepEqual(failedMergeChecks([
+        { identifier: 'CI_MUST_PASS', status: 'FAILED' },
+        { identifier: 'NOT_APPROVED', status: 'FAILED' },
+        { identifier: 'CONFLICT', status: 'SUCCESS' },
+        { identifier: 'MERGE_TIME', status: 'INACTIVE' },
+        { identifier: 'STATUS_CHECKS_MUST_PASS', status: 'CHECKING' },
+    ]), ['CI_MUST_PASS', 'NOT_APPROVED']);
+});
+
+test('names merge checks, also the ones it does not know', () => {
+    assert.equal(mergeCheckLabel('JIRA_ASSOCIATION_MISSING'), 'Jira issue key missing from the title or description');
+    assert.equal(mergeCheckLabel('SOME_NEW_CHECK'), 'Some new check');
 });

@@ -26,6 +26,40 @@ export function descriptionSections(tags) {
     return sections;
 }
 
+const TASK_CHECKBOX = ':scope > input.task-list-item-checkbox, :scope > p > input.task-list-item-checkbox';
+const STRUCK_TAGS = ['DEL', 'S', 'STRIKE'];
+
+/**
+ * @param {Element} item A checklist item, `li.task-list-item`
+ * @returns {HTMLInputElement | null}
+ */
+export function taskCheckbox(item) {
+    return item.querySelector(TASK_CHECKBOX);
+}
+
+/**
+ * Whether a checklist item counts as neither done nor open. That is GitLab's "not applicable"
+ * marker, or an unticked item whose text starts struck through, which teams use for the same.
+ *
+ * @param {Element} item A checklist item, `li.task-list-item`
+ */
+export function isInapplicableTask(item) {
+    const box = taskCheckbox(item);
+    if (item.classList.contains('inapplicable') || box?.hasAttribute('data-inapplicable')) {
+        return true;
+    }
+    if (!box || box.checked) {
+        return false;
+    }
+
+    let node = box.nextSibling;
+    while (node && node.nodeType === 3 && !node.textContent?.trim()) {
+        node = node.nextSibling;
+    }
+
+    return !!node && node.nodeType === 1 && STRUCK_TAGS.includes(/** @type {Element} */ (node).tagName);
+}
+
 /**
  * @param {number} done
  * @param {number} total
@@ -70,13 +104,6 @@ export function reportName(ariaLabel) {
     const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
 
     return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-/**
- * @param {string} text The text of the sessions widget
- */
-export function hasActiveSession(text) {
-    return /\b(running|in progress|pending|queued|created|waiting)\b/i.test(text);
 }
 
 /**
@@ -253,4 +280,47 @@ export function changesSinceReview(versions, reviewedAt) {
         diffId: versions[0].id,
         startSha: reviewed.head_commit_sha,
     };
+}
+
+// What a failed merge check asks for, by GitLab's identifier
+const MERGE_CHECK_LABELS = {
+    ARCHIVED: 'Project is archived',
+    CI_MUST_PASS: 'Pipeline must succeed',
+    COMMITS_STATUS: 'Source branch is missing or has no commits',
+    CONFLICT: 'Merge conflicts',
+    DISCUSSIONS_NOT_RESOLVED: 'Open threads must be resolved',
+    DRAFT_STATUS: 'Still a draft',
+    JIRA_ASSOCIATION_MISSING: 'Jira issue key missing from the title or description',
+    LOCKED_LFS_FILES: 'Changes locked LFS files',
+    LOCKED_PATHS: 'Changes locked paths',
+    MERGE_REQUEST_BLOCKED: 'Blocked by another merge request',
+    MERGE_TIME: 'Cannot merge before its scheduled time',
+    NEED_REBASE: 'Needs a rebase',
+    NOT_APPROVED: 'Approvals missing',
+    NOT_OPEN: 'Not open',
+    REQUESTED_CHANGES: 'Changes requested',
+    SECURITY_POLICY_VIOLATIONS: 'Security policy violations',
+    STATUS_CHECKS_MUST_PASS: 'External status checks must pass',
+    TITLE_REGEX: 'Title does not match the required format',
+};
+
+/**
+ * @param {Array<{ identifier: string, status: string }>} checks GitLab's mergeability checks
+ * @returns {string[]} The identifiers of the checks that block the merge
+ */
+export function failedMergeChecks(checks) {
+    return checks.filter(check => check.status === 'FAILED').map(check => check.identifier);
+}
+
+/**
+ * @param {string} identifier For example "CI_MUST_PASS"
+ */
+export function mergeCheckLabel(identifier) {
+    if (MERGE_CHECK_LABELS[identifier]) {
+        return MERGE_CHECK_LABELS[identifier];
+    }
+
+    const words = identifier.toLowerCase().replace(/_/g, ' ');
+
+    return words.charAt(0).toUpperCase() + words.slice(1);
 }

@@ -7,6 +7,7 @@
             :checklist="checklist"
             :failed-jobs="failedJobs"
             :me="gitlabUsername"
+            :merge-checks="mergeChecks"
             :merge-request="mergeRequest"
             :new-entries="newEntries"
             :open-threads="openThreads"
@@ -38,7 +39,9 @@
     } from 'vue';
     import {
         type FailedJob,
+        type MergeCheck,
         fetchFailedJobs,
+        fetchMergeChecks,
         fetchMergeRequestApprovals,
         fetchMergeRequestVersions,
         type MergeRequestApprovals,
@@ -53,15 +56,15 @@
     } from '../enums';
     import { useExtensionStore } from '../store';
     import {
-        authorsLabel,
-        classifySystemNote,
-        dayLabel,
-        describeFold,
-        foldRuns,
+        type ActivityEntry,
+        isBotUsername,
+        staleBotEntries,
     } from '../utils/mergeRequestActivity';
     import {
         changesSinceReview,
+        isInapplicableTask,
         reportName,
+        taskCheckbox,
     } from '../utils/mergeRequestPage';
     import MergeReadinessPanel, {
         type Checklist,
@@ -82,12 +85,9 @@
         csrfToken,
     } = defineProps<Props>();
 
-    const FOLD_CLASS = 'glab-enhancer-fold';
-    const FOLDED_CLASS = 'glab-enhancer-folded';
     const NEW_CLASS = 'glab-enhancer-new';
-    const THREADS_FIRST_CLASS = 'glab-enhancer-threads-first';
-    const OPEN_THREAD_CLASS = 'glab-enhancer-open-thread';
-    const HEADING_CLASS = 'glab-enhancer-activity-heading';
+    const BOT_FOLD_CLASS = 'glab-enhancer-bot-fold';
+    const FOLDED_CLASS = 'glab-enhancer-folded';
     const PANEL_ID = 'glab-enhancer-ready-panel';
     const MAX_LAST_SEEN = 300;
     const REVIEW_NOTE = /^(approved this merge request|requested changes|left review comments)/;
@@ -100,13 +100,13 @@
     } = useMitt();
 
     const isPanelEnabled = computed(() => !!getSetting(Preference.MR_SUMMARY_BAR, true));
-    const isCleanActivityEnabled = computed(() => !!getSetting(Preference.MR_CLEAN_ACTIVITY, true));
-    const isThreadsFirstEnabled = computed(() => !!getSetting(Preference.MR_THREADS_FIRST, true));
     const isNewSinceVisitEnabled = computed(() => !!getSetting(Preference.MR_NEW_SINCE_VISIT, true));
+    const isFoldBotNotesEnabled = computed(() => !!getSetting(Preference.MR_FOLD_BOT_NOTES, true));
 
     const mergeRequest: Ref<MergeRequest | null> = shallowRef(null);
     const reviewState: Ref<MergeRequestApprovals | null> = shallowRef(null);
     const failedJobs: Ref<FailedJob[]> = shallowRef([]);
+    const mergeChecks: Ref<MergeCheck[]> = shallowRef([]);
     const versions: Ref<MergeRequestVersion[]> = shallowRef([]);
     const panelElement: Ref<HTMLElement | null> = shallowRef(null);
     const openThreads: Ref<OpenThread[]> = shallowRef([]);
@@ -138,15 +138,17 @@
     // --- Merge request data ---
 
     async function load() {
-        const [response, approvalData] = await Promise.all([
+        const [response, approvalData, checks] = await Promise.all([
             fetch(`/api/v4/projects/${encodeURIComponent(currentProjectPath)}/merge_requests/${iid}?is_custom=1&include_diverged_commits_count=true`),
             fetchMergeRequestApprovals(currentProjectPath, iid, csrfToken),
+            fetchMergeChecks(currentProjectPath, iid, csrfToken),
         ]);
 
         if (response.ok) {
             mergeRequest.value = await response.json();
         }
         reviewState.value = approvalData;
+        mergeChecks.value = checks;
 
         const data = mergeRequest.value;
         const pipeline = data?.head_pipeline;
@@ -201,7 +203,7 @@
 
     /**
      * Whether an entry holds a comment by someone else that is newer than your last visit.
-     * History, like pushes and submitted reviews, does not count, so it keeps folding.
+     * History, like pushes and submitted reviews, does not count.
      */
     function hasNewNote(entry: HTMLElement) {
         [entry, ...entry.querySelectorAll('[id^="note_"]')].forEach((note) => {
@@ -211,85 +213,118 @@
         return lastSeen !== undefined && commentsOf(entry).some(note => noteIdOf(note) > lastSeen && authorOf(note) !== gitlabUsername.value);
     }
 
-    // --- Folding the activity ---
+    // --- Old bot comments ---
 
-    const expandedFolds = ref(new Set<string>());
-    let foldSignature = '';
+    const reviewerBots = computed(() => new Set((reviewState.value?.reviewers.nodes || []).filter(reviewer => reviewer.bot).map(reviewer => reviewer.username)));
+    const expandedBots = ref(new Set<string>());
+    let botFoldSignature = '';
 
-    function dayOf(entry: Element) {
-        const time = entry.querySelector('time')?.getAttribute('datetime');
+    function activityEntryOf(item: HTMLElement, isNew: boolean, hashTarget: Element | null): ActivityEntry {
+        const isSystem = item.classList.contains('system-note');
+        const comments = isSystem ? [] : commentsOf(item);
+        // A collapsed resolved thread only renders its header, which names who started it
+        const first = isSystem ? null : comments[0] || item;
+        const starter = first ? authorOf(first) : '';
+        const discussion = item.querySelector('.discussion[data-discussion-resolvable="true"]');
 
-        return time ? new Date(time).toDateString() : '';
+        let kind: ActivityEntry['kind'] = 'other';
+        if (discussion) {
+            kind = discussion.getAttribute('data-discussion-resolved') === 'true' ? 'resolved' : 'open';
+        } else if (comments.length && comments.every(comment => authorOf(comment) === starter)) {
+            kind = 'summary';
+        }
+
+        return {
+            bot: isBotUsername(starter, reviewerBots.value) ? starter : '',
+            kind,
+            time: first?.querySelector('time')?.getAttribute('datetime') || '',
+            // A link to a note opens it, and a new reply to a resolved thread is worth seeing
+            keep: (!!hashTarget && item.contains(hashTarget)) || (kind === 'resolved' && isNew),
+        };
     }
 
-    function createFold(key: string, entries: HTMLElement[], kinds: string[], isExpanded: boolean) {
+    function botFoldLabel(name: string, summaries: number, resolved: number, isExpanded: boolean) {
+        const parts = [
+            summaries ? `${summaries} earlier ${summaries === 1 ? 'review' : 'reviews'}` : '',
+            resolved ? `${resolved} resolved ${resolved === 1 ? 'thread' : 'threads'}` : '',
+        ].filter(Boolean).join(' and ');
+
+        return `${isExpanded ? 'Hide' : 'Show'} ${parts} from ${name}`;
+    }
+
+    function toggleBotFold(bot: string) {
+        const expanded = new Set(expandedBots.value);
+        expanded.has(bot) ? expanded.delete(bot) : expanded.add(bot);
+        expandedBots.value = expanded;
+        botFoldSignature = '';
+        scan();
+    }
+
+    function createBotFold(bot: string, name: string, summaries: number, resolved: number) {
+        const isExpanded = expandedBots.value.has(bot);
         const fold = document.createElement('li');
-        fold.className = `timeline-entry ${FOLD_CLASS}`;
-        fold.dataset.foldKey = key;
+        fold.className = `timeline-entry ${BOT_FOLD_CLASS}`;
 
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = `${FOLD_CLASS}__toggle`;
+        button.className = `${BOT_FOLD_CLASS}__toggle`;
         button.setAttribute('aria-expanded', String(isExpanded));
-        button.addEventListener('click', () => toggleFold(key));
+        button.addEventListener('click', () => toggleBotFold(bot));
 
         const chevron = document.createElement('span');
-        chevron.className = `${FOLD_CLASS}__chevron`;
+        chevron.className = `${BOT_FOLD_CLASS}__chevron`;
         chevron.textContent = '›';
 
-        const authors = document.createElement('strong');
-        authors.textContent = authorsLabel(entries.map(entry => entry.querySelector('[data-testid="author-name"]')?.textContent?.trim() || '').filter(Boolean));
-
-        const text = document.createElement('span');
-        text.className = `${FOLD_CLASS}__text`;
-        text.append(authors, ` ${describeFold(kinds)}`);
-
-        const datetime = entries.map(entry => entry.querySelector('time')?.getAttribute('datetime')).find(Boolean);
-        const time = document.createElement('span');
-        time.className = `${FOLD_CLASS}__time`;
-        time.textContent = datetime ? dayLabel(new Date(datetime), new Date()) : '';
-
-        button.append(chevron, text, time);
+        button.append(chevron, botFoldLabel(name, summaries, resolved, isExpanded));
         fold.append(button);
 
         return fold;
     }
 
-    function toggleFold(key: string) {
-        const expanded = new Set(expandedFolds.value);
-        expanded.has(key) ? expanded.delete(key) : expanded.add(key);
-        expandedFolds.value = expanded;
-        foldSignature = '';
-        scan();
-    }
-
     /**
-     * Keeps the "To resolve" and "History" headings in place. CSS moves open threads above the
-     * history, so GitLab's own list stays in its order.
+     * Folds every review summary of a bot but its newest, and the threads it started that are
+     * resolved. Each bot gets one row beside its newest summary, on the side of the older ones.
+     *
+     * @returns The entries that are hidden
      */
-    function placeHeadings(list: Element, openCount: number) {
-        const isShown = isThreadsFirstEnabled.value && openCount > 0;
-        list.classList.toggle(THREADS_FIRST_CLASS, isShown);
+    function foldBotNotes(list: Element, items: HTMLElement[], isNew: boolean[]) {
+        const hashTarget = window.location.hash.startsWith('#note_') ? document.getElementById(window.location.hash.slice(1)) : null;
+        const entries = items.map((item, index) => activityEntryOf(item, isNew[index], hashTarget));
+        const groups = isFoldBotNotesEnabled.value ? staleBotEntries(entries) : [];
 
-        ['open', 'history'].forEach((kind) => {
-            let heading = list.querySelector(`:scope > .${HEADING_CLASS}--${kind}`);
-            if (!isShown) {
-                heading?.remove();
-                return;
-            }
+        const placements = groups.map((group) => {
+            const folded = [...group.summaries, ...group.resolved].sort((a, b) => a - b);
+            const isAfter = group.latest !== -1 && group.latest < folded[0];
+            const anchor = items[group.latest !== -1 ? group.latest : folded[0]];
 
-            if (!heading) {
-                heading = document.createElement('li');
-                heading.className = `${HEADING_CLASS} ${HEADING_CLASS}--${kind}`;
-                list.prepend(heading);
-            }
-
-            const text = kind === 'open' ? `To resolve · ${openCount}` : 'History';
-            if (heading.textContent !== text) {
-                heading.textContent = text;
-            }
+            return {
+                group,
+                folded,
+                anchor,
+                isAfter,
+            };
         });
+
+        const signature = placements.map(({ group, folded, anchor }) => `${group.bot}:${anchor.id || folded[0]}:${folded.map(index => items[index].id || index).join(',')}:${expandedBots.value.has(group.bot)}`).join('|');
+        const rows = [...list.querySelectorAll(`:scope > .${BOT_FOLD_CLASS}`)];
+        const isInPlace = rows.length === placements.length && placements.every(({ anchor, isAfter }, index) => (isAfter ? anchor.nextElementSibling : anchor.previousElementSibling) === rows[index]);
+
+        if (signature !== botFoldSignature || !isInPlace) {
+            rows.forEach(row => row.remove());
+            placements.forEach(({ group, anchor, isAfter }) => {
+                const name = anchor.querySelector('[data-testid="author-name"]')?.textContent?.trim() || group.bot;
+                anchor.insertAdjacentElement(isAfter ? 'afterend' : 'beforebegin', createBotFold(group.bot, name, group.summaries.length, group.resolved.length));
+            });
+            botFoldSignature = signature;
+        }
+
+        const hidden = new Set(placements.filter(({ group }) => !expandedBots.value.has(group.bot)).flatMap(({ folded }) => folded.map(index => items[index])));
+        items.forEach(item => item.classList.toggle(FOLDED_CLASS, hidden.has(item)));
+
+        return hidden;
     }
+
+    // --- Activity ---
 
     function threadOf(item: HTMLElement): OpenThread {
         const comments = commentsOf(item);
@@ -300,14 +335,14 @@
             starter: first ? authorOf(first) : '',
             starterName: first?.querySelector('[data-testid="author-name"]')?.textContent?.trim() || '',
             last: comments.length ? authorOf(comments[comments.length - 1]) : '',
-            file: item.querySelector('.file-title-name, .js-file-title')?.textContent?.trim() || '',
+            // The file title ends in a mode change, like "0 → 100644", for new files
+            file: item.querySelector('.file-title-name, .js-file-title')?.textContent?.replace(/\s+\d+\s*→\s*\d+\s*$/, '').trim() || '',
         };
     }
 
     /**
-     * Folds runs of history and resolved threads per day, lifts open threads to the top, and marks
-     * what is new since your last visit. GitLab adds and changes notes while you read, so this runs
-     * on every change and only rebuilds the folds when they differ.
+     * Collects the open threads for the panel and marks what is new since your last visit. GitLab
+     * adds and changes notes while you read, so this runs on every change.
      */
     function scan() {
         const list = document.querySelector('#notes-list');
@@ -315,16 +350,15 @@
             return;
         }
 
-        const hashTarget = window.location.hash.startsWith('#note_') ? document.getElementById(window.location.hash.slice(1)) : null;
-        const items = [...list.children].filter(item => !item.classList.contains(FOLD_CLASS) && !item.classList.contains(HEADING_CLASS)) as HTMLElement[];
+        const items = [...list.children].filter(item => !item.classList.contains(BOT_FOLD_CLASS)) as HTMLElement[];
         const open = items.filter(item => item.querySelector('.discussion[data-discussion-resolvable="true"]:not([data-discussion-resolved="true"])'));
-        const isLifting = isThreadsFirstEnabled.value && open.length > 0;
+        const isNew = items.map(hasNewNote);
+        const hidden = foldBotNotes(list, items, isNew);
         let lastNoteAt = '';
 
-        const entries = items.map((item) => {
-            const isNew = hasNewNote(item);
-            item.classList.toggle(NEW_CLASS, isNewSinceVisitEnabled.value && isNew);
-            item.classList.toggle(OPEN_THREAD_CLASS, isLifting && open.includes(item));
+        items.forEach((item, index) => {
+            // Folded bot comments stay out of "new", so the panel never links to a hidden note
+            item.classList.toggle(NEW_CLASS, isNewSinceVisitEnabled.value && isNew[index] && !hidden.has(item));
 
             // Your last review is your last comment, approval or submitted review
             const reviewNotes = item.classList.contains('system-note') && REVIEW_NOTE.test(item.querySelector('.system-note-message')?.textContent?.trim() || '') ? [item] : [];
@@ -332,44 +366,11 @@
                 const time = note.querySelector('time')?.getAttribute('datetime') || '';
                 lastNoteAt = time > lastNoteAt ? time : lastNoteAt;
             });
-
-            let kind = 'keep';
-            if (item.classList.contains('system-note')) {
-                kind = classifySystemNote(item.querySelector('.system-note-message')?.textContent || '');
-            } else if (item.querySelector('.discussion[data-discussion-resolved="true"]')) {
-                kind = 'resolved';
-            }
-
-            return {
-                kind,
-                day: dayOf(item),
-                isSkipped: isLifting && open.includes(item),
-                isFoldable: isCleanActivityEnabled.value && kind !== 'keep' && !isNew && !item.contains(hashTarget),
-            };
         });
 
         if (myLastNoteAt.value !== (lastNoteAt || null)) {
             myLastNoteAt.value = lastNoteAt || null;
         }
-
-        const runs = foldRuns(entries);
-        const signature = runs.map(run => `${items[run[0]].id}:${run.length}:${expandedFolds.value.has(items[run[0]].id)}`).join('|');
-        const folds = [...list.querySelectorAll(`:scope > .${FOLD_CLASS}`)];
-        const isInPlace = folds.length === runs.length && runs.every((run, index) => folds[index].nextElementSibling === items[run[0]]);
-
-        if (signature !== foldSignature || !isInPlace) {
-            folds.forEach(fold => fold.remove());
-            runs.forEach((run) => {
-                const key = items[run[0]].id;
-                list.insertBefore(createFold(key, run.map(index => items[index]), run.map(index => entries[index].kind), expandedFolds.value.has(key)), items[run[0]]);
-            });
-            foldSignature = signature;
-        }
-
-        const folded = new Set(runs.filter(run => !expandedFolds.value.has(items[run[0]].id)).flat().map(index => items[index]));
-        items.forEach(item => item.classList.toggle(FOLDED_CLASS, folded.has(item)));
-
-        placeHeadings(list, open.length);
 
         const threads = open.map(threadOf);
         const threadSignature = (items: OpenThread[]) => items.map(thread => `${thread.element.id}:${thread.last}`).join('|');
@@ -408,7 +409,10 @@
     });
 
     useWatchedElement('.detail-page-description .description', (description) => {
-        const boxes = [...description.querySelectorAll('.md input.task-list-item-checkbox:not([data-inapplicable])')] as HTMLInputElement[];
+        const boxes = [...description.querySelectorAll('.md li.task-list-item')]
+            .filter(item => !isInapplicableTask(item))
+            .map(taskCheckbox)
+            .filter(Boolean) as HTMLInputElement[];
         const done = boxes.filter(box => box.checked).length;
         const firstOpen = boxes.find(box => !box.checked)?.closest('li') || null;
 
@@ -457,7 +461,6 @@
         if (list !== observedList) {
             observer.disconnect();
             observedList = list;
-            foldSignature = '';
 
             if (list) {
                 observer.observe(list, {
@@ -471,14 +474,7 @@
         }
     }, 1000, { immediateCallback: true });
 
-    watch([
-        isCleanActivityEnabled,
-        isThreadsFirstEnabled,
-        isNewSinceVisitEnabled,
-    ], () => {
-        foldSignature = '';
-        scan();
-    });
+    watch([isNewSinceVisitEnabled, isFoldBotNotesEnabled, reviewerBots], scan);
 
     function onVisibilityChange() {
         if (document.visibilityState === 'hidden') {
@@ -486,17 +482,11 @@
         }
     }
 
-    function onHashChange() {
-        foldSignature = '';
-        scan();
-    }
-
     onMounted(() => {
         load();
         on(MittEventKey.BROWSER_REQUEST_COMPLETED, onBrowserRequestCompleted);
         document.addEventListener('visibilitychange', onVisibilityChange);
         window.addEventListener('pagehide', rememberLastSeen);
-        window.addEventListener('hashchange', onHashChange);
     });
 
     onBeforeUnmount(() => {
@@ -505,10 +495,9 @@
         off(MittEventKey.BROWSER_REQUEST_COMPLETED, onBrowserRequestCompleted);
         document.removeEventListener('visibilitychange', onVisibilityChange);
         window.removeEventListener('pagehide', rememberLastSeen);
-        window.removeEventListener('hashchange', onHashChange);
-        document.querySelectorAll(`.${FOLD_CLASS}, .${HEADING_CLASS}`).forEach(element => element.remove());
-        document.querySelectorAll(`.${FOLDED_CLASS}, .${NEW_CLASS}, .${OPEN_THREAD_CLASS}, .${THREADS_FIRST_CLASS}`)
-            .forEach(item => item.classList.remove(FOLDED_CLASS, NEW_CLASS, OPEN_THREAD_CLASS, THREADS_FIRST_CLASS));
+        document.querySelectorAll(`.${NEW_CLASS}`).forEach(item => item.classList.remove(NEW_CLASS));
+        document.querySelectorAll(`.${FOLDED_CLASS}`).forEach(item => item.classList.remove(FOLDED_CLASS));
+        document.querySelectorAll(`.${BOT_FOLD_CLASS}`).forEach(row => row.remove());
         document.getElementById(PANEL_ID)?.remove();
     });
 </script>

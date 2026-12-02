@@ -120,3 +120,13 @@ test('sets, inverts and clears the reviewed by me filter', () => {
 test('reads the approved by != filter', () => {
     assert.deepEqual(excludedApprovers(`${listUrl}?not[approved_by_usernames][]=tom`), ['tom']);
 });
+
+test('trusts the failed merge checks over the single merge status', () => {
+    const checks = { state: 'opened', detailed_merge_status: 'not_approved', failed_checks: ['discussions_not_resolved', 'ci_must_pass', 'not_approved'] };
+    assert.equal(contributorCategory(checks), 'blocked');
+    assert.deepEqual(blockedReasons(checks), ['Unresolved threads', 'Pipeline must succeed']);
+
+    // Missing approvals alone is waiting for review, even when the status says something else
+    assert.equal(contributorCategory({ state: 'opened', detailed_merge_status: 'discussions_not_resolved', failed_checks: ['not_approved'] }), 'review');
+    assert.equal(contributorCategory({ state: 'opened', detailed_merge_status: 'ci_still_running', failed_checks: [] }), 'running');
+});

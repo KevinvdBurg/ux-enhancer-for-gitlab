@@ -21,6 +21,16 @@ li.glab-enhancer-row-status {
     color: var(--gl-badge-tier-text-color-default, #5943b6) !important;
 }
 
+// GitLab's own thread status on a row, marked when threads you started are open
+.gl-badge.glab-enhancer-thread-mine {
+    box-shadow: inset 0 0 0 1px var(--gl-badge-info-text-color-default, #0b5cad);
+}
+
+.gl-badge.glab-enhancer-thread-reply {
+    background-color: var(--gl-badge-info-background-color-default, #cbe2f9) !important;
+    color: var(--gl-badge-info-text-color-default, #0b5cad) !important;
+}
+
 li.merge-request {
     transition: opacity 0.15s ease-in-out;
 
@@ -164,8 +174,16 @@ li.merge-request {
 }
 
 .glab-enhancer-ready__new {
+    padding: 0.125rem 0.5rem;
+    border-radius: 1rem;
+    background: var(--gl-badge-tier-background-color-default, #e1d8f9);
     color: var(--gl-badge-tier-text-color-default, #5943b6);
     font-weight: 600;
+
+    &:hover {
+        background: var(--gl-badge-tier-background-color-hover, #cbbbf2);
+        text-decoration: none;
+    }
 }
 
 .glab-enhancer-ready__waiting {
@@ -243,59 +261,21 @@ li.merge-request {
 }
 
 
-// Open threads first: CSS order moves them up without touching GitLab's list
-
-#notes-list.glab-enhancer-threads-first {
-    isolation: isolate;
-    display: flex;
-    flex-direction: column;
-
-    &::before {
-        top: 2.5rem;
-        z-index: -1;
-    }
-
-    > .glab-enhancer-activity-heading--open {
-        order: -3;
-    }
-
-    > li.glab-enhancer-open-thread {
-        order: -2;
-    }
-
-    > .glab-enhancer-activity-heading--history {
-        order: -1;
-    }
+#notes-list > li.glab-enhancer-new {
+    box-shadow: inset 3px 0 0 var(--gl-color-purple-500, #7b58cf);
 }
 
-li.glab-enhancer-activity-heading {
-    position: relative;
-    margin: 1rem 0 0.5rem;
-    padding-left: 40px;
-    background: var(--gl-background-color-default, #fff);
-    color: var(--gl-text-color-subtle, #626168);
-    font-size: 0.75rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    list-style: none;
-    text-transform: uppercase;
+// Old bot comments
+
+#notes-list > li.glab-enhancer-folded {
+    display: none !important;
 }
 
-#notes-list {
-    > li.glab-enhancer-folded {
-        display: none !important;
-    }
-
-    > li.glab-enhancer-new {
-        box-shadow: inset 3px 0 0 var(--gl-color-purple-500, #7b58cf);
-    }
-}
-
-li.glab-enhancer-fold {
+li.glab-enhancer-bot-fold {
     list-style: none;
 }
 
-.glab-enhancer-fold__toggle {
+.glab-enhancer-bot-fold__toggle {
     display: flex;
     align-items: baseline;
     gap: 0.5rem;
@@ -309,31 +289,18 @@ li.glab-enhancer-fold {
     font-size: 0.875rem;
     text-align: left;
 
-    strong {
-        color: var(--gl-text-color-default, #3a383f);
-    }
-
     &:hover {
         background: var(--gl-background-color-subtle, #fbfafd);
     }
 
-    &[aria-expanded="true"] .glab-enhancer-fold__chevron {
+    &[aria-expanded="true"] .glab-enhancer-bot-fold__chevron {
         transform: rotate(90deg);
     }
 }
 
-.glab-enhancer-fold__chevron {
+.glab-enhancer-bot-fold__chevron {
     display: inline-block;
     transition: transform 0.15s ease-in-out;
-}
-
-.glab-enhancer-fold__text {
-    flex: 1 1 auto;
-}
-
-.glab-enhancer-fold__time {
-    flex: 0 0 auto;
-    font-size: 0.75rem;
 }
 
 // Description sections
@@ -381,7 +348,6 @@ li.glab-enhancer-fold {
 }
 
 .glab-enhancer-tasks-toggle,
-.glab-enhancer-passing-reports,
 .glab-enhancer-empty-blocks {
     border: 0;
     background: transparent;
@@ -400,24 +366,10 @@ li.glab-enhancer-fold {
     padding: 0;
 }
 
-// Merge widgets and sidebar
+// Sidebar
 
-// Restore GitLab immediately if the panel disappears or its preference is disabled.
-.issuable-discussion:has(.glab-enhancer-ready) .glab-enhancer-summary-hidden:not(.glab-enhancer-report-expanded),
-.glab-enhancer-widget-hidden,
 .glab-enhancer-sidebar-hidden {
     display: none !important;
-}
-
-.glab-enhancer-passing-reports {
-    display: block;
-    width: 100%;
-    padding: 0.75rem 1.25rem;
-    color: var(--gl-status-success-text-color, #217645);
-
-    &:not(:last-child) {
-        border-bottom: 1px solid var(--gl-border-color-section, #dcdcde);
-    }
 }
 
 button.glab-enhancer-empty-blocks {
