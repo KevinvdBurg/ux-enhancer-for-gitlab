@@ -11,8 +11,11 @@ import {
     mergeRequestDraftFilterUrl,
     mergeRequestStateUrl,
 } from '../utils/mergeRequestDraftFilter';
+import { mergeRequestsEndpoint } from '../apis/mergeRequest';
 import {
+    DASHBOARD_ENDPOINT,
     fetchMergeRequestCounts,
+    fetchRestMergeRequestCounts,
     type MergeRequestStateCounts,
     navigateMergeRequestList,
 } from '../utils/mergeRequestListApp';
@@ -101,7 +104,7 @@ function applyCounts(stateTabs: Element) {
     OTHER_STATES.forEach(state => setCount(linkFor(`${state}-issuables-tab`), tabCounts!.everything[state as keyof MergeRequestStateCounts]));
 }
 
-function renderCounts(stateTabs: Element) {
+function renderCounts(stateTabs: Element, endpoint: string) {
     applyCounts(stateTabs);
 
     // Put the counts back right away when GitLab renders its own
@@ -116,8 +119,8 @@ function renderCounts(stateTabs: Element) {
         });
     }
 
-    const countsQuery = fetchMergeRequestCounts();
-    if (!countsQuery || countsQuery.filterKey === tabCountsKey) {
+    const countsQuery = fetchMergeRequestCounts() || fetchRestMergeRequestCounts(endpoint, window.location.href);
+    if (countsQuery.filterKey === tabCountsKey) {
         return;
     }
 
@@ -160,7 +163,17 @@ function navigate(draft: boolean, replace = false) {
 
 export function useSeparateDraftMrs() {
     const { getSetting } = useExtensionStore();
-    const { pageType } = storeToRefs(usePageDetectionStore());
+    const {
+        pageType,
+        projectPath,
+        isGroupPage,
+    } = storeToRefs(usePageDetectionStore());
+
+    function countsEndpoint() {
+        return pageType.value === PageType.DASHBOARD_MERGE_REQUESTS || !projectPath.value
+            ? DASHBOARD_ENDPOINT
+            : mergeRequestsEndpoint(projectPath.value, isGroupPage.value);
+    }
 
     function isEnabled() {
         return getSetting(Preference.MR_SEPARATE_DRAFTS, false) && [
@@ -264,7 +277,7 @@ export function useSeparateDraftMrs() {
             }, true);
         });
 
-        renderCounts(stateTabs);
+        renderCounts(stateTabs, countsEndpoint());
 
         const tabLinks = stateTabs.querySelectorAll('ul[role="tablist"] > li > a[role="tab"]');
         tabLinks.forEach((link, index) => {

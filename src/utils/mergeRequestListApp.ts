@@ -1,3 +1,8 @@
+import { countMergeRequests } from '../apis/mergeRequest';
+import { contributorApiParams } from './mergeRequestContributors';
+
+export const DASHBOARD_ENDPOINT = '/api/v4/merge_requests';
+
 export interface MergeRequestStateCounts {
     opened: number;
     merged: number;
@@ -100,5 +105,49 @@ export function fetchMergeRequestCounts() {
             count(true),
             count(),
         ]),
+    };
+}
+
+/**
+ * Counts the tabs through the REST API, with the filters of the address. For lists whose app the
+ * extension cannot reach, like the Vue 3 list of GitLab 19.6, which keeps its instance to itself.
+ */
+export function fetchRestMergeRequestCounts(endpoint: string, href: string) {
+    const params = contributorApiParams(href);
+    params.delete('state');
+    params.delete('wip');
+    if (endpoint === DASHBOARD_ENDPOINT) {
+        params.set('scope', 'all');
+    }
+    params.sort();
+
+    const count = (state: string, draft?: boolean) => {
+        const query = new URLSearchParams(params);
+        query.set('state', state);
+        if (draft !== undefined) {
+            query.set('wip', draft ? 'yes' : 'no');
+        }
+
+        return countMergeRequests(endpoint, query);
+    };
+
+    return {
+        filterKey: `${endpoint}?${params.toString()}`,
+        load: async (): Promise<[MergeRequestStateCounts, MergeRequestStateCounts, MergeRequestStateCounts]> => {
+            const [openedWithoutDrafts, openedDrafts, merged, closed, all] = await Promise.all([
+                count('opened', false),
+                count('opened', true),
+                count('merged'),
+                count('closed'),
+                count('all'),
+            ]);
+            const others = { merged, closed, all };
+
+            return [
+                { opened: openedWithoutDrafts, ...others },
+                { opened: openedDrafts, ...others },
+                { opened: openedWithoutDrafts + openedDrafts, ...others },
+            ];
+        },
     };
 }
